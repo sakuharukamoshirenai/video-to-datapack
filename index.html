@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <title>MC Video Datapack Generator v3</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+    <style>
+        body { font-family: 'Segoe UI', sans-serif; background: #1a1a1a; color: white; padding: 20px; }
+        .card { background: #2d2d2d; padding: 25px; border-radius: 12px; max-width: 800px; margin: auto; border: 1px solid #444; }
+        .setting { margin-bottom: 15px; padding: 10px; background: #3d3d3d; border-radius: 6px; }
+        input, select { width: 100%; padding: 8px; margin-top: 5px; border-radius: 4px; border: none; }
+        button { background: #e67e22; color: white; border: none; padding: 15px; width: 100%; border-radius: 4px; font-size: 18px; cursor: pointer; margin-top: 10px; }
+        button:hover { background: #d35400; }
+        #status { margin-top: 20px; text-align: center; color: #f1c40f; }
+        .help-section { margin-top: 40px; background: #222; padding: 20px; border-radius: 8px; font-size: 14px; line-height: 1.6; }
+        h3 { color: #3498db; margin-top: 0; }
+        code { background: #444; padding: 2px 5px; border-radius: 3px; color: #e74c3c; }
+    </style>
+</head>
+<body>
+    <div class="card">
+        <h2>Minecraft 動画データパック</h2>
+        
+        <div class="setting">
+            <label>動画ファイル</label>
+            <input type="file" id="videoInput" accept="video/*">
+        </div>
+
+        <div class="setting">
+            <label>解像度設定 (最大 320x240)</label>
+            横: <input type="number" id="widthInput" value="320">
+            縦: <input type="number" id="heightInput" value="240">
+        </div>
+
+        <div class="setting">
+            <label>描画モード</label>
+            <select id="modeInput">
+                <option value="concrete">白と黒のコンクリート (直接描画)</option>
+                <option value="lamp">レッドストーンランプ (要背面ランプ)</option>
+            </select>
+        </div>
+
+        <div class="setting">
+            <label>描画の高さ (Y座標オフセット)</label>
+            <input type="number" id="yOffset" value="100">
+        </div>
+
+        <button onclick="processVideo()">データパック生成 (ZIP)</button>
+        <div id="status">動画を選択してください</div>
+
+        <div class="help-section">
+            <h3>📖 実行方法とトラブルシューティング</h3>
+            <strong>1. 導入方法</strong>
+            <ul>
+                <li>生成されたZIPを解凍せず、ワールドの <code>datapacks</code> フォルダに入れます。</li>
+                <li>マイクラ内で <code>/reload</code> を実行します。</li>
+            </ul>
+            <strong>2. 準備コマンド</strong>
+            <ul>
+                <li>タイマーを作成: <code>/scoreboard objectives add bad_apple_timer dummy</code></li>
+                <li>再生開始: <code>/scoreboard players set #timer bad_apple_timer 0</code></li>
+            </ul>
+            <strong>3. 実行できない・止まる場合の対策</strong>
+            <ul>
+                <li><strong>コマンド上限の解放:</strong> 高解像度は1フレームの命令数が多いため、必ずこれを実行してください：<br>
+                <code>/gamerule maxCommandChainLength 200000</code></li>
+                <li><strong>描画距離:</strong> 画面が大きすぎて端が消える場合、ビデオ設定で「描画距離」と「シミュレーション距離」を上げてください。</li>
+                <li><strong>カクつく場合:</strong> 320x240は非常に重いです。PCスペックが足りない場合は、解像度を下げて再生成してください。</li>
+            </ul>
+        </div>
+    </div>
+
+    <canvas id="canvas" style="display:none;"></canvas>
+
+    <script>
+        async function processVideo() {
+            const fileInput = document.getElementById('videoInput');
+            const status = document.getElementById('status');
+            const W = parseInt(document.getElementById('widthInput').value);
+            const H = parseInt(document.getElementById('heightInput').value);
+            const yOff = parseInt(document.getElementById('yOffset').value);
+            const mode = document.getElementById('modeInput').value;
+
+            if (!fileInput.files[0]) return alert("動画を選択してください");
+
+            const zip = new JSZip();
+            const video = document.createElement('video');
+            video.src = URL.createObjectURL(fileInput.files[0]);
+            
+            status.innerText = "動画読み込み中...";
+            await new Promise(r => video.onloadedmetadata = r);
+
+            const canvas = document.getElementById('canvas');
+            canvas.width = W; canvas.height = H;
+            const ctx = canvas.getContext('2d', { willReadFrequently: true });
+            
+            const namespace = "bad_apple";
+            const frameRate = 20; 
+            const totalFrames = Math.floor(video.duration * frameRate);
+            
+            zip.file("pack.mcmeta", JSON.stringify({
+                pack: { pack_format: 61, description: "Video Pack Pro 1.21.11" }
+            }));
+
+            const funcFolder = zip.folder(`data/${namespace}/function`);
+            const tagFolder = zip.folder("data/minecraft/tags/function");
+
+            let mainMc = `scoreboard players add #timer ${namespace}_timer 1\n`;
+            let prevPixels = new Int8Array(W * H).fill(-1);
+
+            for (let f = 0; f < totalFrames; f++) {
+                if (f % 5 === 0) status.innerText = `解析中: ${Math.round((f/totalFrames)*100)}% (${f}/${totalFrames}フレーム)`;
+                video.currentTime = f / frameRate;
+                await new Promise(r => video.onseeked = r);
+
+                ctx.drawImage(video, 0, 0, W, H);
+                const imgData = ctx.getImageData(0, 0, W, H).data;
+                let cmd = "";
+
+                for (let y = 0; y < H; y++) {
+                    for (let x = 0; x < W; x++) {
+                        const idx = (y * W + x) * 4;
+                        const avg = (imgData[idx] + imgData[idx+1] + imgData[idx+2]) / 3;
+                        const isWhite = avg > 127 ? 1 : 0;
+
+                        if (isWhite !== prevPixels[y * W + x]) {
+                            let block;
+                            if (mode === "concrete") {
+                                block = isWhite ? "white_concrete" : "black_concrete";
+                            } else {
+                                block = isWhite ? "redstone_block" : "air";
+                            }
+                            cmd += `setblock ~${x} ~${yOff - y} ~ ${block}\n`;
+                            prevPixels[y * W + x] = isWhite;
+                        }
+                    }
+                }
+                funcFolder.file(`frame_${f}.mcfunction`, cmd);
+                mainMc += `execute if score #timer ${namespace}_timer matches ${f} run function ${namespace}:frame_${f}\n`;
+            }
+
+            status.innerText = "ZIP圧縮中...（時間がかかります）";
+            funcFolder.file("main.mcfunction", mainMc);
+            tagFolder.file("tick.json", JSON.stringify({ values: [`${namespace}:main`] }));
+
+            const content = await zip.generateAsync({ type: "blob" });
+            const link = document.createElement('a');
+            link.href = URL.createObjectURL(content);
+            link.download = `Video_${W}x${H}.zip`;
+            link.click();
+            status.innerText = "完了！";
+        }
+    </script>
+</body>
+</html>
